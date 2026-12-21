@@ -21,6 +21,11 @@ def solve_least_squares(
         cost: Sum of squared residuals ||A x - b||^2.
     """
     x, _, _, _ = np.linalg.lstsq(A, b, rcond=None)
-    cost = float(np.sum((A @ x - b)**2))
+
+    residual = A @ x - b
+    cost = float(np.vdot(residual, residual).real)
+
     coefficients = np.insert(x, fixed_column, 1.0)
+
+    
     return coefficients, cost
