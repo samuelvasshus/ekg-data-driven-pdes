@@ -1,5 +1,6 @@
 import numpy as np
 import numpy.typing as npt
+from scipy.signal.windows import tukey
 
 
 def gaussian_smooth(
@@ -43,3 +44,20 @@ def gaussian_smooth(
         time_series_smoothed[i] = np.dot(sliced, local_weights)
 
     return time_series_smoothed
+
+def taper_and_pad(
+    time_series: npt.NDArray[np.float64],
+    alpha: float,
+    n_zeros: int,
+) -> npt.NDArray[np.float64]:
+    """Multiply by a Tukey window and append zeros.
+
+    Args:
+        time_series: Uniformly sampled signal u.
+        alpha: Fraction of the interval used by the two ramps together (0 = no window).
+        n_zeros: Number of zeros added at the end.
+
+    Returns:
+        npt.NDArray[np.float64]: w*u followed by n_zeros zeros.
+    """
+    return np.pad(time_series*tukey(len(time_series), alpha, sym=False), (0, n_zeros))
