@@ -7,8 +7,9 @@ def build_linear_system(
     polynomial_hats: npt.NDArray[np.complex128],
     polynomial_degree: int,
     fixed_column: int,
-) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
-    """Build the real least-squares system A x = b for the ODE coefficients.
+    complex_coefficients: bool = False,
+) -> tuple[npt.NDArray, npt.NDArray]:
+    """Build the least-squares system for the ODE coefficients.
 
     Columns of A are [F(1), F(t), ..., F(t^degree), F(u), F(u'), ...], one row
     per frequency.
@@ -18,11 +19,11 @@ def build_linear_system(
         polynomial_hats: Rows F(1), F(t), ..., from spectral.py.
         polynomial_degree: Degree of the right-hand side polynomial.
         fixed_column: Index, in the column order above, of the coefficient fixed to 1.
+        complex_coefficients: If True, solve a genuinely complex least-squares problem.
 
     Returns:
-        A_real: Real matrix, 2 * (number of frequencies) rows, one column per
-            free coefficient.
-        b_real: Real right-hand side.
+        A: Real or complex matrix, with the fixed column removed.
+        b: Real or complex right-hand side.
     """
     number_of_terms = polynomial_degree + 1 + len(u_hat_derivs)
     number_of_frequencies = len(u_hat_derivs[0])
@@ -36,9 +37,17 @@ def build_linear_system(
 
     A = np.transpose(A)  # one row per frequency, one column per term
 
-    A_real = np.vstack([A.real, A.imag]) # divide complex and real system
+    # Complex coefficients: solve a genuinely complex least-squares problem
+    if complex_coefficients:
+        b = -A[:, fixed_column].copy()
+        A = np.delete(A, fixed_column, axis=1)
 
-    #fix final coef to 1 and move to rhs side of equation
+        return A, b
+
+    # Real coefficients: stack real and imaginary parts
+    A_real = np.vstack([A.real, A.imag])
+
+    # fix final coef to 1 and move to rhs side of equation
     b_real = -A_real[:, fixed_column].copy()
     A_real = np.delete(A_real, fixed_column, axis=1)
 

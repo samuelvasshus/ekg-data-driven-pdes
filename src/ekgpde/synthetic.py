@@ -195,4 +195,14 @@ def add_noise(
         npt.NDArray[np.float64]: Noisy copy of the signal.
     """
     rng = np.random.default_rng(seed)
-    return signal + relative_std*np.std(signal)*rng.standard_normal(len(signal))
+    noise = rng.standard_normal(len(signal))
+
+    if np.iscomplexobj(signal):
+        noise = (noise + 1j * rng.standard_normal(len(signal))) / np.sqrt(2)
+
+    # Remove any accidental DC offset in this noise realization
+    noise = noise - np.mean(noise)
+
+    
+    
+    return signal + relative_std*np.std(signal)*noise

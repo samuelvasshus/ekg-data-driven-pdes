@@ -6,18 +6,21 @@ from ekgpde.differentiation import differentiate
 def polynomial_transforms(
     t_vals: npt.NDArray[np.float64],
     degree: int,
+    full: bool = False,
 ) -> npt.NDArray[np.complex128]:
     """Fourier transform of the right-hand side terms 1, t, t^2, ..., t^degree.
 
     Returns:
         Array of shape (degree + 1, len(t_vals)//2 + 1): [F(1), F(t), ...].
     """
-    return np.array([np.fft.rfft(t_vals**k) for k in range(degree + 1)])
+    fft = np.fft.fft if full else np.fft.rfft
+
+    return np.array([fft(t_vals**k) for k in range(degree + 1)])
 
 
-#periodic assumption
+# periodic assumption
 def spectral_derivatives(
-    time_series: npt.NDArray[np.float64],
+    time_series: npt.NDArray,
     t_vals: npt.NDArray[np.float64],
     order: int,
     polynomial_degree: int,
@@ -36,17 +39,27 @@ def spectral_derivatives(
         polynomial_hats: Shape (polynomial_degree + 1, N//2 + 1), rows F(1), F(t), ...
     """
     dt = t_vals[1] - t_vals[0]
-    u_hat = np.fft.rfft(time_series)
 
-    omegas = 2*np.pi*np.fft.rfftfreq(len(time_series), dt)
+    full = np.iscomplexobj(time_series)
+
+    if full:
+        fft = np.fft.fft
+        frequencies = np.fft.fftfreq(len(time_series), dt)
+    else:
+        fft = np.fft.rfft
+        frequencies = np.fft.rfftfreq(len(time_series), dt)
+
+    u_hat = fft(time_series)
+
+    omegas = 2*np.pi*frequencies
     u_hat_derivs = np.array([(1j*omegas)**n * u_hat for n in range(order + 1)])
 
-    return u_hat_derivs, omegas, polynomial_transforms(t_vals, polynomial_degree)
+    return u_hat_derivs, omegas, polynomial_transforms(t_vals, polynomial_degree, full)
 
 
-#non-periodic requirement
+# non-periodic requirement
 def finite_difference_derivatives(
-    time_series: npt.NDArray[np.float64],
+    time_series: npt.NDArray,
     t_vals: npt.NDArray[np.float64],
     order: int,
     polynomial_degree: int,
@@ -66,10 +79,23 @@ def finite_difference_derivatives(
         polynomial_hats: Shape (polynomial_degree + 1, N//2 + 1), rows F(1), F(t), ...
     """
     dt = t_vals[1] - t_vals[0]
+
     u_derivs = np.array([
         [differentiate(time_series, i, n, dt) for i in range(len(time_series))]
         for n in range(order + 1)
     ])
-    u_hat_derivs = np.fft.rfft(u_derivs, axis=1)
-    omegas = 2*np.pi*np.fft.rfftfreq(len(time_series), dt)
-    return u_hat_derivs, omegas, polynomial_transforms(t_vals, polynomial_degree)
+
+    full = np.iscomplexobj(time_series)
+
+    if full:
+        fft = np.fft.fft
+        frequencies = np.fft.fftfreq(len(time_series), dt)
+    else:
+        fft = np.fft.rfft
+        frequencies = np.fft.rfftfreq(len(time_series), dt)
+
+    u_hat_derivs = fft(u_derivs, axis=1)
+
+    omegas = 2*np.pi*frequencies
+
+    return u_hat_derivs, omegas, polynomial_transforms(t_vals, polynomial_degree, full)
