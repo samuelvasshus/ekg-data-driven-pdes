@@ -179,30 +179,51 @@ def simulate(
     return solution.t, solution.y
 
 
+
 def add_noise(
-    signal: npt.NDArray[np.float64],
+    signal: npt.NDArray,
     relative_std: float,
     seed: int | None = None,
-) -> npt.NDArray[np.float64]:
-    """Add white Gaussian noise with standard deviation relative_std * std(signal).
+) -> npt.NDArray:
+    """Add independent Gaussian noise.
 
-    Args:
-        signal: Clean signal.
-        relative_std: Noise level relative to std(signal), e.g. 0.01 for 1 %.
-        seed: Random seed, for reproducibility.
-
-    Returns:
-        npt.NDArray[np.float64]: Noisy copy of the signal.
+    For complex signals, the real and imaginary components each receive
+    noise relative to their own standard deviation.
     """
+    signal = np.asarray(signal)
+
+    if relative_std < 0:
+        raise ValueError("relative_std must be non-negative")
+
+    if relative_std == 0:
+        return signal.copy()
+
     rng = np.random.default_rng(seed)
-    noise = rng.standard_normal(len(signal))
 
     if np.iscomplexobj(signal):
-        noise = (noise + 1j * rng.standard_normal(len(signal))) / np.sqrt(2)
+        # Scale the noise separately for each component.
+        noise_real = (
+            relative_std
+            * np.std(signal.real)
+            * rng.standard_normal(signal.shape)
+        )
 
-    # Remove any accidental DC offset in this noise realization
-    noise = noise - np.mean(noise)
+        noise_imag = (
+            relative_std
+            * np.std(signal.imag)
+            * rng.standard_normal(signal.shape)
+        )
 
-    
-    
-    return signal + relative_std*np.std(signal)*noise
+        return (
+            signal.real + noise_real
+            + 1j * (signal.imag + noise_imag)
+        )
+
+    # Real-valued signal
+    noise = (
+        relative_std
+        * np.std(signal)
+        * rng.standard_normal(signal.shape)
+    )
+
+    return signal + noise
