@@ -15,6 +15,115 @@ from ekgpde.synthetic import (
     add_noise,
 )
 
+_SUPERSCRIPTS = str.maketrans(
+    "0123456789-",
+    "⁰¹²³⁴⁵⁶⁷⁸⁹⁻",
+)
+
+
+def _format_scalar(value, latex=False):
+    value = complex(value)
+
+    if abs(value.imag) < 1e-10:
+        return f"{value.real:.4g}"
+
+    if latex:
+        return (
+            f"{value.real:.4g}"
+            f"{value.imag:+.4g}\\,\\mathrm{{i}}"
+        )
+
+    return f"{value.real:.4g}{value.imag:+.4g}i"
+
+
+def _derivative_name(order):
+    if order == 0:
+        return "u", "u"
+
+    if order == 1:
+        return "u′", "u'"
+
+    if order == 2:
+        return "u″", "u''"
+
+    return f"u⁽{order}⁾", f"u^{{({order})}}"
+
+
+def _format_monomial(exponents, latex=False):
+    variables = (
+        ("u", "u"),
+        ("u′", "u'"),
+        ("u″", "u''"),
+    )
+
+    factors = []
+
+    for index, (power, variable) in enumerate(
+        zip(exponents, variables)
+    ):
+        if power == 0:
+            continue
+
+        terminal_name, latex_name = variable
+
+        if power == 1:
+            factor = latex_name if latex else terminal_name
+
+        elif latex:
+            if index == 0:
+                factor = f"{latex_name}^{{{power}}}"
+            else:
+                factor = f"({latex_name})^{{{power}}}"
+
+        else:
+            if index == 0:
+                factor = (
+                    terminal_name
+                    + str(power).translate(_SUPERSCRIPTS)
+                )
+            else:
+                factor = (
+                    f"({terminal_name})"
+                    + str(power).translate(_SUPERSCRIPTS)
+                )
+
+        factors.append(factor)
+
+    return (r"\," if latex else "·").join(factors)
+
+
+def _format_equation_lines(
+    coefficients,
+    names,
+    latex=False,
+    terms_per_line=4,
+):
+    terms = []
+
+    for coefficient, name in zip(coefficients, names):
+
+        if abs(coefficient) < 1e-12:
+            continue
+
+        formatted = _format_scalar(coefficient, latex)
+
+        if latex:
+            terms.append(
+                rf"\left({formatted}\right){name}"
+            )
+        else:
+            terms.append(
+                f"({formatted}){name}"
+            )
+
+    if not terms:
+        return ["0"]
+
+    return [
+        " + ".join(terms[i:i + terms_per_line])
+        for i in range(0, len(terms), terms_per_line)
+    ]
+
 def simulate_ode(
     system: str,
     relative_std: float = 0.0,
@@ -186,10 +295,73 @@ def simulate_ode(
 
 
 def equation_rhs(coefficients, order, extra_columns):
-    """Right-hand side for `simulate`: the equation solved for u^(N), with y = [u, ..., u^(N-1)]."""
+    """Construct the first-order system corresponding to the ODE."""
+
     def rhs(t, y):
-        terms = [1.0, *y, 0.0, *(f(y[0], y[1]) for f in extra_columns)]
-        return [*y[1:], -np.dot(coefficients, terms)/coefficients[order + 1]]
+
+        linear_terms = [1.0, *y, 0.0]
+
+        if order == 2:
+            # Here u'' is the highest derivative, so it must be
+            # collected into the denominator.
+
+            extra_at_zero = np.asarray([
+                f(y[0], y[1], 0.0)
+                for f in extra_columns
+            ])
+
+            extra_at_one = np.asarray([
+                f(y[0], y[1], 1.0)
+                for f in extra_columns
+            ])
+
+            nonlinear_coefficients = coefficients[order + 2:]
+
+            numerator = np.dot(
+                coefficients[:order + 2],
+                linear_terms,
+            )
+
+            denominator = coefficients[order + 1]
+
+            if extra_columns:
+                numerator += np.dot(
+                    nonlinear_coefficients,
+                    extra_at_zero,
+                )
+
+                denominator += np.dot(
+                    nonlinear_coefficients,
+                    extra_at_one - extra_at_zero,
+                )
+
+            if abs(denominator) < 1e-12:
+                raise RuntimeError(
+                    "The coefficient multiplying u'' "
+                    "is zero or nearly zero."
+                )
+
+            highest = -numerator / denominator
+
+        else:
+            # For higher-order equations, u'' is already a state
+            # variable rather than the highest derivative.
+            ddu = y[2] if order >= 3 else 0.0
+
+            extra_values = [
+                f(y[0], y[1], ddu)
+                for f in extra_columns
+            ]
+
+            terms = [*linear_terms, *extra_values]
+
+            highest = (
+                -np.dot(coefficients, terms)
+                / coefficients[order + 1]
+            )
+
+        return [*y[1:], highest]
+
     return rhs
 
 
@@ -208,6 +380,9 @@ def analyze_ode(
     duration: float = 20.0,
     sampling_rate: float = 128.0,
     complex_coefficients: bool | None = None,
+    plot_axes=None,
+    plot_label: str | None = None,
+    plot_true: bool = True,
 ):
     """Estimate coefficients of an ODE and compare true and estimated solutions.
 
@@ -237,7 +412,17 @@ def analyze_ode(
         "linear": [],
         "known": list(true_nonlinear),
         "u_squared": [(2, 0)],
-        "quadratic": [(2, 0), (1, 1), (0, 2)],
+        "quadratic": [
+            (2, 0),
+            (1, 1),
+            (0, 2),
+        ],
+        "quadratic_with_second_derivative": [
+            (2, 0),
+            (1, 1),
+            (0, 2),
+            (1, 0, 1),
+        ],
         "full": polynomial_library(degree),
     }[library]
 
@@ -248,17 +433,31 @@ def analyze_ode(
         *(true_nonlinear.get(e, 0.0) for e in exponents),
     ])
 
-    names = [
-        "1",
-        *(f"u^({n})" for n in range(order + 1)),
-        *(f"u^{i} u'^{j}" for i, j in exponents),
+    derivative_names = [
+        _derivative_name(n)
+        for n in range(order + 1)
     ]
+
+    terminal_names = [
+        "1",
+        *(name[0] for name in derivative_names),
+        *(_format_monomial(e) for e in exponents),
+    ]
+
+    latex_names = [
+        "1",
+        *(name[1] for name in derivative_names),
+        *(_format_monomial(e, latex=True) for e in exponents),
+    ]
+
+    names = terminal_names
 
     if sigma is not None:
         if half_width is None:
             half_width = int(np.ceil(3*sigma))
 
-        signal = gaussian_smooth(signal, sigma, half_width)
+        signal = gaussian_smooth(signal, sigma, half_width, trim_edges=True)
+        time = time[half_width:half_width + len(signal)]
 
     
     estimated_coefficients, cost = estimate_coefficients(
@@ -273,13 +472,7 @@ def analyze_ode(
     true_coefficients = true_coefficients / true_coefficients[order + 1]
 
     def format_coefficient(value):
-        value = complex(value)
-
-        if abs(value.imag) < 1e-10:
-            return f"{value.real:.5g}"
-
-        return f"{value.real:.5g}{value.imag:+.5g}j"
-
+        return _format_scalar(value)
     print(
         f"System: {system}, library: {library}, "
         f"noise: {relative_std:g}, sigma: {sigma}, cost: {cost:.3g}"
@@ -297,6 +490,16 @@ def analyze_ode(
             f"{error:>12.2e}"
         )
 
+    print("\nTrue differential equation:")
+    for line in _format_equation_lines(true_coefficients, terminal_names):
+        print("    " + line)
+
+    print("\nEstimated differential equation:")
+    for line in _format_equation_lines(estimated_coefficients, terminal_names):
+        print("    " + line)
+
+
+
     # Estimate initial state from the observed signal
     y0 = np.asarray(
         [differentiate(signal, 0, n, dt) for n in range(order)],
@@ -307,7 +510,7 @@ def analyze_ode(
     _, true_states = simulate(
         equation_rhs(true_coefficients, order, extra_columns),
         y0,
-        time[-1] + dt,
+        len(time)*dt,
         1/dt,
     )
 
@@ -318,51 +521,124 @@ def analyze_ode(
         _, estimated_states = simulate(
             equation_rhs(estimated_coefficients, order, extra_columns),
             y0,
-            time[-1] + dt,
+            len(time)*dt,
             1/dt,
         )
     except RuntimeError:
         print("The estimated equation blows up when simulated.")
 
-    # Plot real and imaginary parts separately when the signal is complex
+    
+    # Plot real and imaginary parts separately when the signal is complex.
     components = [("Real part", np.real)]
 
     if np.iscomplexobj(signal):
         components.append(("Imaginary part", np.imag))
 
-    fig, axes = plt.subplots(
-        len(components),
-        1,
-        figsize=(14, 4*len(components)),
-        sharex=True,
-    )
+    if plot_label is None:
+        plot_label = f"{relative_std:.1%} noise"
 
-    if len(components) == 1:
-        axes = [axes]
+    # Create a new figure when no external axes are supplied.
+    # Otherwise, draw on the axes supplied by the test script.
+    own_figure = plot_axes is None
 
-    for ax, (label, component) in zip(axes, components):
+    if own_figure:
+        fig, axes = plt.subplots(
+            len(components),
+            1,
+            figsize=(14, 4 * len(components)),
+            sharex=True,
+        )
+        axes = np.atleast_1d(axes)
 
-        ax.plot(time, component(signal), color="lightgray", linewidth=3,
-                label="Observed signal")
+    else:
+        axes = np.atleast_1d(plot_axes).ravel()
 
-        ax.plot(time, component(true_states[0]), label="True equation")
+        if len(axes) != len(components):
+            raise ValueError(
+                f"Expected {len(components)} plot axes, got {len(axes)}."
+            )
+
+        fig = axes[0].figure
+
+    # Use different line styles for the two noise levels.
+    observed_style = "-" if relative_std == 0 else ":"
+    estimated_style = "--" if relative_std == 0 else "-."
+
+    for ax, (component_label, component) in zip(axes, components):
+
+        ax.plot(
+            time,
+            component(signal),
+            linewidth=1.8,
+            linestyle=observed_style,
+            label=f"Observed ({plot_label})",
+        )
+
+        if plot_true:
+            ax.plot(
+                time,
+                component(true_states[0]),
+                linewidth=2,
+                label="True equation",
+            )
 
         if estimated_states is not None:
             ax.plot(
                 time,
                 component(estimated_states[0]),
-                linestyle="--",
-                label="Estimated equation",
+                linewidth=1.8,
+                linestyle=estimated_style,
+                label=f"Estimated ({plot_label})",
             )
 
-        ax.set_ylabel(label)
-        ax.legend()
+        ax.set_ylabel(component_label)
         ax.grid(True)
+        ax.legend()
 
-    axes[-1].set_xlabel("Time")
-    fig.suptitle(f"{system}: true vs estimated equation ({library} library)")
-    plt.tight_layout()
-    plt.show()
+    axes[-1].set_xlabel("Time (s)")
+
+    # Keep the equation annotation when analyze_ode creates its own figure.
+    # For combined figures, the equations are still printed in the terminal.
+    if own_figure:
+
+        fig.suptitle(
+            f"{system}: true vs estimated equation ({library} library) "
+            f"| Noise: {plot_label}",
+            y=0.995,
+        )
+
+        true_equation_lines = _format_equation_lines(
+            true_coefficients, latex_names, latex=True
+        )
+
+        estimated_equation_lines = _format_equation_lines(
+            estimated_coefficients, latex_names, latex=True
+        )
+
+        equation_text = [
+            "True equation:",
+            *[f"${line}$" for line in true_equation_lines],
+            "Estimated equation:",
+            *[f"${line}$" for line in estimated_equation_lines],
+        ]
+
+        fig.text(
+            0.02,
+            0.94,
+            "\n".join(equation_text),
+            horizontalalignment="left",
+            verticalalignment="top",
+            fontsize=9,
+            bbox={
+                "facecolor": "white",
+                "alpha": 0.9,
+                "edgecolor": "lightgray",
+            },
+        )
+
+        plt.tight_layout(rect=(0, 0, 1, 0.70))
+        plt.show()
+
 
     return estimated_coefficients, cost
 

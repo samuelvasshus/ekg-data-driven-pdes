@@ -24,17 +24,37 @@ def polynomial_library(degree: int) -> list[tuple[int, int]]:
     return [(i, n - i) for n in range(2, degree + 1) for i in range(n, -1, -1)]
 
 
-def monomials(exponents: Sequence[tuple[int, int]]) -> list[Callable]:
-    """Functions f(u, du) = u^i du^j, one per exponent pair, for `extra_columns`.
+def monomials(exponents: Sequence[tuple[int, ...]]) -> list[Callable]:
+    """Create nonlinear terms in u, u' and u''."""
 
-    Args:
-        exponents: Exponent pairs (i, j).
+    functions = []
 
-    Returns:
-        list[Callable]: Functions of (u, du), in the same order.
-    """
-    return [lambda u, du, i=i, j=j: u**i*du**j for i, j in exponents]
+    for exponent in exponents:
 
+        if len(exponent) == 2:
+            i, j = exponent
+            k = 0
+
+        elif len(exponent) == 3:
+            i, j, k = exponent
+
+        else:
+            raise ValueError(
+                "Exponents must contain two or three values."
+            )
+
+        # For a second-order ODE, u'' must appear at most linearly.
+        if k not in (0, 1):
+            raise ValueError(
+                "The exponent of u'' must be either 0 or 1."
+            )
+
+        functions.append(
+            lambda u, du, ddu=0.0, i=i, j=j, k=k:
+                u**i * du**j * ddu**k
+        )
+
+    return functions
 
 def estimate_coefficients(
     signal: npt.NDArray,
@@ -73,20 +93,25 @@ def estimate_coefficients(
 
     if extra_columns:
         dt = time[1] - time[0]
+
         du = np.array([
             differentiate(signal, i, 1, dt)
+            for i in range(len(signal))
+        ])
+
+        ddu = np.array([
+            differentiate(signal, i, 2, dt)
             for i in range(len(signal))
         ])
 
         fft = np.fft.fft if np.iscomplexobj(signal) else np.fft.rfft
 
         extra_hats = [
-            fft(f(signal, du))
+            fft(f(signal, du, ddu))
             for f in extra_columns
         ]
 
         u_hat_derivs = np.vstack([u_hat_derivs, *extra_hats])
-
     A, b = build_linear_system(
         u_hat_derivs,
         polynomial_hats,
